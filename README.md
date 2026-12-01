@@ -108,7 +108,7 @@ python3 -m venv .venv
 | Check | Status | Result |
 | --- | --- | --- |
 | Compose configuration | PASS | `docker compose config -q` succeeded. |
-| Container build and startup | BLOCKED | Buildx could not write its state, and this session was denied access to the Docker socket. |
-| Both HTTP endpoints and container health | BLOCKED | No running container could be verified. |
-| Automatic crash recovery | BLOCKED | A running container is required to exercise recovery. |
-| Pytest | BLOCKED | Test collection stopped because FastAPI was unavailable and dependency installation failed. |
+| Container build and startup | PASS | `docker compose up --build -d --wait --wait-timeout 60` built the image using cached layers and started the service. |
+| Both HTTP endpoints and container health | PASS | `GET /` and `GET /health` returned HTTP 200 with the expected JSON on `127.0.0.1:18080`, and Docker reported the container as healthy. |
+| Automatic crash recovery | PASS | After the app process received `SIGKILL`, the same container's restart count increased from 0 to 1, it returned to healthy, and `/health` returned `{"status":"ok"}`. |
+| Pytest | PASS | `.venv/bin/python -m pytest` reported 2 passed and 1 deprecation warning. |
