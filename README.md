@@ -22,8 +22,70 @@ or a Compose `.env` file to override the defaults of `8000`, `8000`, and
 `INFO`. A standalone launch with `python app.py` also accepts `APP_HOST`,
 which defaults to `0.0.0.0`.
 
-Docker restarts the container after a process crash. The health check reports
-an unresponsive process as unhealthy. Restart policy triggers on process exit.
+## Automatic Crash Recovery
+
+The `unless-stopped` policy restarts the container when the application process
+exits unexpectedly. A failing health check can mark the container `unhealthy`.
+Restart policies act on process exits, so health check failures alone leave
+the container running.
+
+Start the service and wait for it to be healthy. Run the following blocks
+in the same shell. The final HTTP check uses the default host port of 8000.
+
+```sh
+docker compose up --build -d --wait --wait-timeout 60
+container_id=$(docker compose ps -q api)
+docker inspect --format '{{.State.Health.Status}}' "$container_id"
+before=$(docker inspect --format '{{.RestartCount}}' "$container_id")
+echo "Initial restart count: $before"
+```
+
+Kill the application process to simulate a crash. Compose's init process
+runs as PID 1, and the command below uses the image's Python and runs as the
+same non-root user as the application. Expect a brief interruption.
+
+```sh
+sleep 10
+docker compose exec -T api python - <<'PY'
+import os
+import signal
+from pathlib import Path
+
+pids = []
+for cmdline in Path("/proc").glob("[0-9]*/cmdline"):
+    try:
+        if cmdline.read_bytes() == b"python\x00app.py\x00":
+            pids.append(int(cmdline.parent.name))
+    except (FileNotFoundError, ProcessLookupError, PermissionError):
+        continue
+
+if len(pids) != 1:
+    raise SystemExit(f"Expected one application process, found {pids}")
+os.kill(pids[0], signal.SIGKILL)
+PY
+```
+
+Wait up to 60 seconds for the same container to report a higher restart
+count and become healthy, then check the published endpoint.
+
+```sh
+(
+  for attempt in $(seq 1 60); do
+    after=$(docker inspect --format '{{.RestartCount}}' "$container_id") || exit 1
+    health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container_id") || exit 1
+    if [ "$after" -gt "$before" ] && [ "$health" = healthy ]; then
+      echo "Restart count: $before -> $after. Container is healthy."
+      curl -fsS http://127.0.0.1:8000/health
+      exit $?
+    fi
+    sleep 1
+  done
+  echo "Timed out waiting for crash recovery." >&2
+  exit 1
+)
+```
+
+## Shutdown
 
 Stop and remove the Compose resources with:
 
@@ -31,10 +93,22 @@ Stop and remove the Compose resources with:
 docker compose down
 ```
 
-Run the tests locally with Python 3.13:
+## Tests
+
+Run the tests locally with Python 3.13.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
 .venv/bin/python -m pytest
 ```
+
+## Verification
+
+| Check | Status | Result |
+| --- | --- | --- |
+| Compose configuration | PASS | `docker compose config -q` succeeded. |
+| Container build and startup | BLOCKED | Buildx could not write its state, and this session was denied access to the Docker socket. |
+| Both HTTP endpoints and container health | BLOCKED | No running container could be verified. |
+| Automatic crash recovery | BLOCKED | A running container is required to exercise recovery. |
+| Pytest | BLOCKED | Test collection stopped because FastAPI was unavailable and dependency installation failed. |
